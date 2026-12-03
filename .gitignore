@@ -1,0 +1,19 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Environment
+.env
+
+# Model / data caches
+.cache/
+*.log
+
+# OS
+Thumbs.db
+.DS_Store
+
+# Editor-local settings
+.claude/

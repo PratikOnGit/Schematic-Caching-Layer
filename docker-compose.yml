@@ -1,0 +1,92 @@
+# The stack is built up phase by phase. Right now: Redis Stack (vector store)
+# and the app image used to run the proxy and verification scripts. Later phases
+# add Prometheus, Grafana and an optional Ollama service.
+#
+# Everything runs on one Docker network so services reach each other by name
+# (the app talks to "redis:6379"), which avoids the flaky Windows<->WSL
+# published-port forwarding on this machine.
+services:
+  redis:
+    image: redis/redis-stack:7.4.0-v2
+    container_name: semcache-redis
+    restart: unless-stopped
+    ports:
+      # Host port 6380 (not 6379) to avoid clashing with a native Windows Redis
+      # that may already own 6379. Containers on this network still use 6379.
+      - "6380:6379"   # Redis protocol
+      - "8002:8001"   # RedisInsight UI (browse the cache at http://localhost:8002)
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  app:
+    build: .
+    container_name: semcache-app
+    restart: unless-stopped
+    environment:
+      # Inside the compose network other services are reachable by name.
+      - CACHE_REDIS_URL=redis://redis:6379
+      - CACHE_OLLAMA_BASE_URL=http://ollama:11434
+      - HF_HOME=/models
+    depends_on:
+      redis:
+        condition: service_healthy
+      ollama:
+        condition: service_started
+    volumes:
+      - ./:/app                 # live source for fast iteration
+      - hf-models:/models       # cache the embedding model across runs
+    ports:
+      - "8080:8080"
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: semcache-ollama
+    restart: unless-stopped
+    volumes:
+      - ollama-models:/root/.ollama
+    ports:
+      - "11434:11434"
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    container_name: semcache-prometheus
+    restart: unless-stopped
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "9090:9090"
+    depends_on:
+      - app
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    container_name: semcache-grafana
+    restart: unless-stopped
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      # Anonymous viewing so reviewers see the dashboard without logging in.
+      - GF_AUTH_ANONYMOUS_ENABLED=true
+      - GF_AUTH_ANONYMOUS_ORG_ROLE=Admin
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      # Host 3001 (3000 may be in use by other local stacks).
+      - "3001:3000"
+    depends_on:
+      - prometheus
+
+volumes:
+  redis-data:
+  hf-models:
+  ollama-models:
+  prometheus-data:
+  grafana-data:
